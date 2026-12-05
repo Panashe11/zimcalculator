@@ -5,15 +5,15 @@ import { NextRequest, NextResponse } from 'next/server';
 // ZIMCALCULATOR - SAFESPACE AI API
 // ============================================================
 
-// Keep this route on the server.
-export const runtime = 'nodejs';
-export const dynamic = 'force-dynamic';
+// Cache Components is enabled in next.config.ts.
+// Next.js uses the Node.js runtime by default.
+// Do not export runtime or dynamic configuration here.
 
 const MAX_MESSAGE_LENGTH = 2000;
 const MAX_HISTORY_MESSAGES = 12;
 
 // CAIMEX configuration.
-// These values must be configured in your server environment.
+// Configure these values in your server environment.
 const CAIMEX_API_URL = process.env.CAIMEX_API_URL;
 const CAIMEX_API_KEY = process.env.CAIMEX_API_KEY;
 const CAIMEX_MODEL = process.env.CAIMEX_MODEL;
@@ -118,7 +118,7 @@ services, healthcare professionals, counsellors or lawyers.
 function validateRequest(
   body: unknown
 ): SafeSpaceRequest | null {
-  if (!body || typeof body !== 'object') {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return null;
   }
 
@@ -339,8 +339,6 @@ export async function POST(request: NextRequest) {
     // --------------------------------------------------------
 
     if (!aiResponse.ok) {
-      // Do not return the provider's raw error because it
-      // may contain internal details or sensitive information.
       console.error(
         'SafeSpace AI provider returned status:',
         aiResponse.status

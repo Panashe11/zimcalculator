@@ -24,6 +24,21 @@ const VERIFICATION_MESSAGE =
   'zimCalculator-SafeSpace-PIN-Verification-v1';
 
 // ======================================================
+// ARRAY BUFFER CONVERSION
+// ======================================================
+
+// Creates a proper ArrayBuffer containing the same bytes.
+// This avoids TypeScript BufferSource compatibility errors.
+
+function toArrayBuffer(data: Uint8Array): ArrayBuffer {
+  const buffer = new ArrayBuffer(data.byteLength);
+
+  new Uint8Array(buffer).set(data);
+
+  return buffer;
+}
+
+// ======================================================
 // BASE64 HELPERS
 // ======================================================
 
@@ -67,10 +82,12 @@ async function createPinVerifier(
   const encrypted = await window.crypto.subtle.encrypt(
     {
       name: 'AES-GCM',
-      iv,
+      iv: toArrayBuffer(iv),
     },
     key,
-    new TextEncoder().encode(VERIFICATION_MESSAGE)
+    toArrayBuffer(
+      new TextEncoder().encode(VERIFICATION_MESSAGE)
+    )
   );
 
   // Store the encrypted verifier and its IV.
@@ -111,10 +128,10 @@ async function verifyPin(
     const decrypted = await window.crypto.subtle.decrypt(
       {
         name: 'AES-GCM',
-        iv,
+        iv: toArrayBuffer(iv),
       },
       key,
-      encryptedData
+      toArrayBuffer(encryptedData)
     );
 
     return (

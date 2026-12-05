@@ -1,9 +1,9 @@
+
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
-  Upload,
   FileText,
   Image as ImageIcon,
   Trash2,
@@ -124,8 +124,6 @@ function openDatabase(): Promise<IDBDatabase> {
         db.createObjectStore(SETTINGS_STORE, { keyPath: 'id' });
       }
 
-      // This store temporarily holds migrated encrypted records.
-      // Original records remain untouched until migration is verified.
       if (!db.objectStoreNames.contains(STAGING_STORE)) {
         db.createObjectStore(STAGING_STORE, { keyPath: 'id' });
       }
@@ -329,9 +327,7 @@ async function clearDatabaseStore(storeName: string): Promise<void> {
 
 /**
  * Atomically replaces the old records with verified migrated records.
- *
- * If this transaction fails, IndexedDB rolls it back. The original
- * records and legacy settings are therefore retained.
+ * Original records are retained unless the transaction commits.
  */
 async function commitMigration(
   migratedRecords: EncryptedRecord[],
@@ -355,9 +351,6 @@ async function commitMigration(
       }
 
       settingsStore.put(centralSettings);
-
-      // Delete the old passphrase settings only as part of the
-      // same transaction that installs the migrated records.
       settingsStore.delete(LEGACY_SETTINGS_ID);
 
       stagingStore.clear();
@@ -385,10 +378,16 @@ async function commitMigration(
 // ENCODING HELPERS
 // ==========================================
 
+/**
+ * Creates a definite ArrayBuffer.
+ *
+ * This avoids TypeScript BufferSource errors caused by
+ * newer typed-array definitions.
+ */
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  const copy = new Uint8Array(bytes.length);
-  copy.set(bytes);
-  return copy.buffer;
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
 }
 
 function encodeBase64(bytes: Uint8Array): string {
@@ -425,7 +424,10 @@ function decodeBase64(value: string): Uint8Array {
 // ==========================================
 
 function getCrypto(): Crypto {
-  if (!window.crypto?.subtle) {
+  if (
+    typeof window === 'undefined' ||
+    !window.crypto?.subtle
+  ) {
     throw new Error(
       'Secure encryption is unavailable. Use a supported browser in a secure context.'
     );
@@ -443,7 +445,7 @@ async function deriveLegacyEncryptionKey(
 
   const keyMaterial = await webCrypto.subtle.importKey(
     'raw',
-    encoder.encode(passphrase),
+    toArrayBuffer(encoder.encode(passphrase)),
     'PBKDF2',
     false,
     ['deriveKey']
@@ -452,7 +454,7 @@ async function deriveLegacyEncryptionKey(
   return webCrypto.subtle.deriveKey(
     {
       name: 'PBKDF2',
-      salt,
+      salt: toArrayBuffer(salt),
       iterations: PBKDF2_ITERATIONS,
       hash: 'SHA-256',
     },
@@ -471,19 +473,24 @@ async function encryptData(
   data: ArrayBuffer
 ): Promise<{ iv: ArrayBuffer; encryptedData: ArrayBuffer }> {
   const webCrypto = getCrypto();
-  const iv = webCrypto.getRandomValues(new Uint8Array(12));
+
+  const iv = webCrypto.getRandomValues(
+    new Uint8Array(12)
+  );
+
+  const ivBuffer = toArrayBuffer(iv);
 
   const encryptedData = await webCrypto.subtle.encrypt(
     {
       name: 'AES-GCM',
-      iv,
+      iv: ivBuffer,
     },
     key,
     data
   );
 
   return {
-    iv: toArrayBuffer(iv),
+    iv: ivBuffer,
     encryptedData,
   };
 }
@@ -493,10 +500,12 @@ async function decryptData(
   iv: ArrayBuffer,
   encryptedData: ArrayBuffer
 ): Promise<ArrayBuffer> {
+  const ivBuffer = toArrayBuffer(new Uint8Array(iv));
+
   return getCrypto().subtle.decrypt(
     {
       name: 'AES-GCM',
-      iv: new Uint8Array(iv),
+      iv: ivBuffer,
     },
     key,
     encryptedData
@@ -508,7 +517,9 @@ async function createCentralSettings(
 ): Promise<CentralVaultSettings> {
   const verification = await encryptData(
     key,
-    toArrayBuffer(new TextEncoder().encode(CENTRAL_VERIFICATION_TEXT))
+    toArrayBuffer(
+      new TextEncoder().encode(CENTRAL_VERIFICATION_TEXT)
+    )
   );
 
   return {
@@ -530,7 +541,8 @@ async function verifyCentralKey(
     );
 
     return (
-      new TextDecoder().decode(decrypted) === CENTRAL_VERIFICATION_TEXT
+      new TextDecoder().decode(decrypted) ===
+      CENTRAL_VERIFICATION_TEXT
     );
   } catch {
     return false;
@@ -548,6 +560,7 @@ function parseEvidencePayload(
   fileBytes: Uint8Array;
 } {
   const json = new TextDecoder().decode(decryptedBuffer);
+
   const parsed = JSON.parse(json) as
     | NewEvidencePayload
     | LegacyEvidencePayload;
@@ -736,7 +749,6 @@ export default function EvidenceVault({
           );
         }
 
-        // First-time setup: create the vault using the central key.
         const newSettings = await createCentralSettings(cryptoKey);
 
         await saveDatabaseItem(SETTINGS_STORE, newSettings);
@@ -801,7 +813,6 @@ export default function EvidenceVault({
         new Uint8Array(legacySettings.salt)
       );
 
-      // Verify the old passphrase before touching any records.
       const oldVerification = await decryptData(
         oldKey,
         legacySettings.verificationIv,
@@ -824,8 +835,6 @@ export default function EvidenceVault({
         );
       }
 
-      // Remove only incomplete temporary staging data from an earlier
-      // interrupted attempt. The original vault records remain untouched.
       await clearDatabaseStore(STAGING_STORE);
 
       const migratedRecords: EncryptedRecord[] = [];
@@ -860,7 +869,6 @@ export default function EvidenceVault({
           createdAt: oldRecord.createdAt || Date.now(),
         };
 
-        // Verify every newly encrypted record before staging it.
         const verificationBuffer = await decryptData(
           cryptoKey,
           migratedRecord.iv,
@@ -884,7 +892,6 @@ export default function EvidenceVault({
         migratedRecords.push(migratedRecord);
       }
 
-      // Verify the central key using a new marker.
       const centralSettings = await createCentralSettings(cryptoKey);
 
       const markerValid = await verifyCentralKey(
@@ -898,7 +905,6 @@ export default function EvidenceVault({
         );
       }
 
-      // Confirm every staged record is present before committing.
       const stagedRecords =
         await getAllDatabaseItems<EncryptedRecord>(STAGING_STORE);
 
@@ -908,8 +914,6 @@ export default function EvidenceVault({
         );
       }
 
-      // This final transaction installs the migrated records and central
-      // settings, and removes the old settings as one atomic operation.
       await commitMigration(migratedRecords, centralSettings);
 
       await loadEvidence(cryptoKey);
@@ -926,8 +930,6 @@ export default function EvidenceVault({
           ? err.message
           : 'Migration failed. Your original encrypted evidence has been retained.'
       );
-
-      // Do not delete old records or old settings on failure.
     } finally {
       setLoading(false);
     }
