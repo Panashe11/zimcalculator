@@ -47,9 +47,11 @@ interface AIResponse {
 // CONFIGURATION
 // ==========================================
 
-// This must point to a backend route that you implement.
+// This matches the backend route:
+// src/app/api/caimex/route.ts
+//
 // Never put your CAIMEX API key in this frontend file.
-const AI_ENDPOINT = '/api/safespace-ai';
+const AI_ENDPOINT = '/api/caimex';
 
 const WELCOME_MESSAGE =
   "Hello. I'm your SafeSpace support assistant. I'm here to listen and help you explore available options without judging you. You are in control of this conversation. What would you like support with today?";
@@ -161,16 +163,15 @@ export default function SafeSpaceAI() {
     if (!messageText || loading) return;
 
     if (messageText.length > 2000) {
-      setError('Your message is too long. Please keep it under 2,000 characters.');
+      setError(
+        'Your message is too long. Please keep it under 2,000 characters.'
+      );
       return;
     }
 
     setError('');
 
-    const userMessage = createMessage(
-      'user',
-      messageText
-    );
+    const userMessage = createMessage('user', messageText);
 
     const updatedMessages = [
       ...messages,
@@ -179,6 +180,8 @@ export default function SafeSpaceAI() {
 
     setMessages(updatedMessages);
     setInput('');
+
+    const selectedMode = mode ?? supportMode;
 
     if (mode) {
       setSupportMode(mode);
@@ -190,9 +193,12 @@ export default function SafeSpaceAI() {
     abortControllerRef.current = controller;
 
     try {
-      // Send only the conversation needed for the current response.
-      // The backend must apply its own safety and privacy controls.
+      // Send only previous conversation messages.
+      // The current message is sent separately below.
+      // This prevents the backend from receiving it twice.
+
       const conversation = updatedMessages
+        .slice(-13, -1)
         .slice(-12)
         .map((message) => ({
           role: message.role,
@@ -208,14 +214,24 @@ export default function SafeSpaceAI() {
         body: JSON.stringify({
           message: messageText,
           history: conversation,
-          mode: mode ?? supportMode,
+          mode: selectedMode,
         }),
       });
 
       if (!response.ok) {
-        throw new Error(
-          `The support service returned an error (${response.status}).`
-        );
+        let errorMessage = `The support service returned an error (${response.status}).`;
+
+        try {
+          const errorData = await response.json();
+
+          if (typeof errorData.error === 'string') {
+            errorMessage = errorData.error;
+          }
+        } catch {
+          // Keep the original HTTP error message.
+        }
+
+        throw new Error(errorMessage);
       }
 
       const data = (await response.json()) as AIResponse;
@@ -246,8 +262,10 @@ export default function SafeSpaceAI() {
           : 'Unable to connect to the support assistant.'
       );
     } finally {
-      setLoading(false);
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -257,6 +275,7 @@ export default function SafeSpaceAI() {
 
   function cancelRequest() {
     abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
     setLoading(false);
   }
 
@@ -272,6 +291,7 @@ export default function SafeSpaceAI() {
     if (!confirmed) return;
 
     abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
 
     setMessages([
       {
@@ -549,6 +569,7 @@ export default function SafeSpaceAI() {
 
           <div className="flex-1">
             {error}
+
             <p className="mt-1 text-red-300/70">
               Your message may not have reached the AI service.
               You can retry when it is safe to do so.
